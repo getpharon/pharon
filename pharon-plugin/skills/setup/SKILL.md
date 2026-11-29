@@ -45,6 +45,7 @@ If `pharon` isn't on the PATH, use `"${CLAUDE_PLUGIN_ROOT}/bin/pharon"` instead.
    Run `pharon gaps --json` again afterwards and only ask about what is still `open`. Choices are remembered: future syncs reuse them silently.
 7. **Confirm the upload.** If `confirmed` is false (first upload), summarize in a few lines what will be uploaded (counts per type, services, runtimes, images; "no code, no secret values") and ask with AskUserQuestion: "Upload this inventory to Pharon?" with options **Upload** and **Not now**. Include the services confirmed in step 5. Only on **Upload**, run `pharon sync --yes --force`. If it was already confirmed, just run `pharon sync --force`. Then, for each service confirmed in step 5, run `pharon services add <vendor-slug> --evidence host:<hostname>` (or `--evidence file:<path>`). Evidence must be a hostname or a path, never a code excerpt. On **Not now**, send nothing, services included.
 8. **Explain what happens next** in 2-3 lines: the inventory refreshes automatically whenever a Claude Code session starts or ends and the stack files changed; alerts arrive by email and on the dashboard; `/pharon:check-incident <id>` checks an incident locally.
+9. **Offer the install guard.** Run `pharon guard status --json`. If `on` is false, ask with AskUserQuestion: "Turn on Pharon's install guard?", explaining in the question that before you install or run an npm or PyPI package, Pharon checks it with the public registry and OSV.dev: a compromised version is stopped, and a package or version only days old needs their OK. Nothing about the packages goes to Pharon. Options **Turn it on** (recommended) and **Not now**. Only on **Turn it on**, run `pharon guard on`.
 
 ## Never
 
@@ -53,3 +54,4 @@ If `pharon` isn't on the PATH, use `"${CLAUDE_PLUGIN_ROOT}/bin/pharon"` instead.
 - Never read `.env`, `*.tfvars`, Terraform state, key files or credential stores.
 - Never run commands that change cloud resources or system state. Pharon's AWS, gcloud and az access is limited to allowlists of read-only describe/list calls.
 - Never choose a cloud account or profile for the user.
+- Never turn the install guard on or off unless the user chose to.

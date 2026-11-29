@@ -9,6 +9,14 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/pharon guard --hook=pre-tool", "timeout": 20 }
+        ]
+      }
+    ],
     "SessionEnd": [
       {
         "hooks": [

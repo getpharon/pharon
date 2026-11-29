@@ -12,6 +12,7 @@ import { feedKeys, verifyDoc } from "./feedsig.mjs";
 import { changedPaths, git, normalizeRemote, repoDetails } from "./git.mjs";
 import { redact, redactBranch, ruleHits, validPattern } from "./redact.mjs";
 import { gapText, SERVICE_MAP_VERSION, setServiceMap } from "./services.mjs";
+import { decide, DEFAULT_COOLDOWN_DAYS, fetchJson, installs, NEW_PACKAGE_DAYS, registryUrls } from "./guard.mjs";
 
 const HELP = `pharon ${cfg.VERSION}: the warning light for your stack
 
@@ -37,6 +38,9 @@ Usage:
   pharon redact add <glob> [--hash] | remove <glob> | list
                                     Drop (or hash) matching names/paths before upload; a matching
                                     branch is hashed, a matching git remote is replaced by --name
+  pharon guard on [--cooldown <days>] | off | status | check "<command>"
+                                    Install guard for Claude Code: stops compromised npm/PyPI versions
+                                    and asks about brand-new ones before the agent installs them
 
 Only an inventory (component names, versions, file paths) ever leaves this machine. Never code, never secret values.`;
 
@@ -62,6 +66,7 @@ const { positionals, values: opt } = parseArgs({
     report: { type: "boolean" },
     comment: { type: "boolean" },
     "fail-on": { type: "string" },
+    cooldown: { type: "string" },
     help: { type: "boolean", short: "h" },
     version: { type: "boolean", short: "v" },
   },
@@ -565,6 +570,90 @@ function redactCmd() {
   say(`${action === "add" ? "Added" : "Removed"} "${pattern}". Applies to every repo on this machine from the next sync; check with \`pharon show\`.`);
 }
 
+// ---- install guard (spec §4.3): a PreToolUse hook on Bash, off until the user turns it on ----
+const GUARD_FEED_TTL_MS = 3600e3;
+const guardFeedPath = () => path.join(cfg.HOME, "guard-feed.json");
+
+/** Signed compromised-package notices, refreshed hourly. A stale copy beats none when the server is unreachable. */
+async function compromisedNotices() {
+  const cached = cfg.readJson(guardFeedPath());
+  if (cached && Date.now() - cached.fetched_at < GUARD_FEED_TTL_MS) return cached.incidents;
+  try {
+    const feed = await cfg.api("/v1/feed/compromised", { auth: false, timeoutMs: 4000 });
+    let keys = await trustedKeys();
+    if ((feed.incidents ?? []).some((d) => !keys[d.signature?.key_id])) keys = await trustedKeys(true); // maybe a rotated key
+    const valid = (doc) => {
+      try {
+        return !!verifyDoc(doc, keys, "incident");
+      } catch {
+        return false; // unsigned or tampered: never trusted
+      }
+    };
+    const incidents = (feed.incidents ?? []).filter(valid);
+    cfg.writeJson(guardFeedPath(), { fetched_at: Date.now(), incidents });
+    return incidents;
+  } catch (e) {
+    cfg.log(`guard feed: ${e.message}`);
+    // Try again in 10 minutes, not on every install: a server that's down would cost each one the full timeout.
+    cfg.writeJson(guardFeedPath(), { fetched_at: Date.now() - GUARD_FEED_TTL_MS + 600e3, incidents: cached?.incidents ?? [] });
+    return cached?.incidents ?? [];
+  }
+}
+
+const runGuard = async (command, g) =>
+  decide(command, { fetchJson, urls: registryUrls(), notices: await compromisedNotices(), cooldownDays: g.cooldown_days ?? DEFAULT_COOLDOWN_DAYS });
+
+const readStdin = async () => {
+  let s = "";
+  for await (const chunk of process.stdin) s += chunk;
+  return s;
+};
+
+async function guardCmd() {
+  const g = cfg.config().guard ?? {};
+  if (opt.hook) {
+    // Runs before every Bash call, so it leaves early: guard off, another tool, or nothing installed.
+    if (!g.on) return;
+    const input = JSON.parse((await readStdin()) || "{}");
+    const command = input.tool_input?.command ?? "";
+    if (input.tool_name !== "Bash" || !installs(command).length) return;
+    const r = await runGuard(command, g);
+    if (!r.decision) return;
+    const next = r.decision === "deny" ? " Don't install it: pick another version or package, and tell the user why." : "";
+    const reason = `Pharon install guard: ${r.reasons.join(" ")}${next}`;
+    return console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.decision, permissionDecisionReason: reason } }));
+  }
+  const sub = positionals[1] ?? "status";
+  if (sub === "on") {
+    if (opt.cooldown !== undefined && !/^\d{1,2}$/.test(opt.cooldown)) fail("--cooldown takes a number of days, 0 to 99 (0 turns the cooldown off).");
+    const days = opt.cooldown !== undefined ? Number(opt.cooldown) : g.cooldown_days ?? DEFAULT_COOLDOWN_DAYS;
+    cfg.saveConfig({ guard: { on: true, cooldown_days: days } });
+    return say(
+      `Install guard on. Before Claude Code installs or runs an npm or PyPI package, Pharon checks it with the public registry and OSV.dev (nothing goes to Pharon):\n` +
+        `  - a compromised or malicious version is stopped\n` +
+        `  - a package first published under ${NEW_PACKAGE_DAYS} days ago${days ? `, or a version under ${days} day${days === 1 ? "" : "s"} old,` : ""} needs your OK\n` +
+        `Turn it off with \`pharon guard off\`. Applies to every repo on this machine.`,
+    );
+  }
+  if (sub === "off") {
+    cfg.saveConfig({ guard: { ...g, on: false } });
+    return say("Install guard off.");
+  }
+  if (sub === "status") {
+    if (opt.json) return console.log(JSON.stringify({ on: !!g.on, cooldown_days: g.cooldown_days ?? DEFAULT_COOLDOWN_DAYS }));
+    return console.log(g.on ? `Install guard: on (cooldown ${g.cooldown_days ?? DEFAULT_COOLDOWN_DAYS} days).` : "Install guard: off. Turn it on with `pharon guard on`.");
+  }
+  if (sub === "check") {
+    const command = positionals.slice(2).join(" ");
+    const pkgs = installs(command);
+    if (!pkgs.length) return console.log("No npm or PyPI package installs in that command.");
+    const r = await runGuard(command, g);
+    if (opt.json) return console.log(JSON.stringify({ packages: pkgs, ...r }));
+    return console.log(!r.decision ? `Nothing to flag in ${pkgs.map((p) => p.name).join(", ")}.` : `${r.decision === "deny" ? "Would stop it" : "Would ask you"}:\n${r.reasons.map((x) => `  - ${x}`).join("\n")}`);
+  }
+  fail('Usage: pharon guard on [--cooldown <days>] | off | status | check "<command>"');
+}
+
 /** Gaps plus the tools available to fill them: everything the setup skill needs to pick the right question (§9.2). */
 async function gaps() {
   const ctx = context();
@@ -769,7 +858,7 @@ async function notices() {
   console.log(list.length ? list.map((n) => `- ${n.text}`).join("\n") : "No notices for this repo.");
 }
 
-const COMMANDS = { login, link, sync, show, status, check, services, notices, gaps, track, manual, ci, redact: redactCmd, queue: () => (positionals[1] === "flush" ? flushQueue() : fail("Usage: pharon queue flush")) };
+const COMMANDS = { login, link, sync, show, status, check, services, notices, gaps, track, manual, ci, redact: redactCmd, guard: guardCmd, queue: () => (positionals[1] === "flush" ? flushQueue() : fail("Usage: pharon queue flush")) };
 
 export async function main() {
   const cmd = positionals[0];

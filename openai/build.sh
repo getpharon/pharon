@@ -20,6 +20,7 @@ perl -pi -e '
   s/"\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/pharon"/node "<this skill folder>\/..\/..\/bin\/pharon"/g;
   s/^Incident ID: `\$ARGUMENTS`/Incident ID: the one the user gave. Ask for it if they gave none./;
   s/\$ARGUMENTS/<id>/g;
+  s/^9\. \*\*Offer the install guard.*\n//; s/^- Never turn the install guard.*\n//;
   s/ with (the )?AskUserQuestion( tool)?//g; s/AskUserQuestion/question/g;
   s/the inventory refreshes automatically whenever a Claude Code session starts or ends and the stack files changed/the inventory does not refresh on its own in Codex, so run this setup again after the stack changes, or add the Pharon GitHub Action (getpharon.com\/docs) to keep it current from CI/;
 ' "$out"/skills/*/SKILL.md

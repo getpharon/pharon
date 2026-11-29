@@ -28,6 +28,16 @@ Once the plugin is installed, this repo's open notices show in Claude Code's sta
 
 It is built on Claude Code's plugin hooks modules, an early-access API, so it needs a recent Claude Code.
 
+### Install guard
+
+Off until you turn it on (`/pharon:setup` offers it, or run `pharon guard on`). Then, before Claude Code installs or runs an npm or PyPI package (`npm i`, `pnpm add`, `npx`, `pip install`, `uv add`, `uvx` and the like), Pharon checks it:
+
+- **A compromised or malicious version is stopped**, from Pharon's signed notices and OSV.dev's malicious-package advisories.
+- **A package first published under 30 days ago needs your OK.** AI tools sometimes invent package names, and attackers register them.
+- **A version published inside your cooldown needs your OK** (2 days by default; `pharon guard on --cooldown 7`, or `0` for none), unless it fixes a known vulnerability, so security fixes go straight through.
+
+The checks go to the public npm or PyPI registry and OSV.dev. Nothing about the packages goes to Pharon, and no account is needed. Lockfile installs (`npm ci`, `npm install` with no package) aren't checked. Try it without installing anything: `pharon guard check "npm i some-package"`.
+
 ## GitHub Action
 
 Keeps the inventory current from CI and checks pull requests for components with an open incident. Create a CI token on the project page in Pharon, store it as the secret `PHARON_TOKEN`, and add:
