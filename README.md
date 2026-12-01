@@ -19,6 +19,7 @@ Then open Claude Code in a repository and run `/pharon:setup`. It logs you in, l
 | `/pharon:status` | Last sync and open incidents for this repo |
 | `/pharon:show` | Exactly what is uploaded for this repo |
 | `/pharon:check-incident <id>` | Check whether this machine was affected, and which secrets to rotate. Free, no account needed |
+| `/pharon:decoys` | Plant decoys your own app catches when someone uses them |
 
 Full guide: [getpharon.com/docs](https://getpharon.com/docs).
 
@@ -37,6 +38,12 @@ Off until you turn it on (`/pharon:setup` offers it, or run `pharon guard on`). 
 - **A version published inside your cooldown needs your OK** (2 days by default; `pharon guard on --cooldown 7`, or `0` for none), unless it fixes a known vulnerability, so security fixes go straight through.
 
 The checks go to the public npm or PyPI registry and OSV.dev. Nothing about the packages goes to Pharon, and no account is needed. Lockfile installs (`npm ci`, `npm install` with no package) aren't checked. Try it without installing anything: `pharon guard check "npm i some-package"`.
+
+### Decoys
+
+`/pharon:decoys` plants fake copies of your app's own credentials and paths where attackers and rogue agents look: CI secrets, a developer's `.env`, the team wiki. Claude writes a small check into your app (you approve every edit, and it comes with tests), makes decoys from your project's own routes so no two projects share a pattern, and shows where to plant each one. When a decoy is used, your app reports it and your team is alerted right away, with what the source did and which secrets to rotate.
+
+Each decoy is sealed with a project key that stays in your secret store and on your machine (`pharon decoys init` writes it only to a git-ignored env file). Pharon stores sealed entries and keyed hashes, never a decoy, and can't forge one. The crypto is in [`lib/decoys.mjs`](pharon-plugin/lib/decoys.mjs); `pharon decoys vector` prints the fixed values any implementation must reproduce.
 
 ## GitHub Action
 

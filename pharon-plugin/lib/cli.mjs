@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { appendFileSync, closeSync, openSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import { changedPaths, git, normalizeRemote, repoDetails } from "./git.mjs";
 import { redact, redactBranch, ruleHits, validPattern } from "./redact.mjs";
 import { gapText, SERVICE_MAP_VERSION, setServiceMap } from "./services.mjs";
 import { decide, DEFAULT_COOLDOWN_DAYS, fetchJson, installs, NEW_PACKAGE_DAYS, registryUrls } from "./guard.mjs";
+import { fingerprints, keyId, matchHash, newDecoyId, newProjectKey, seal, testMarker, VECTOR } from "./decoys.mjs";
 
 const HELP = `pharon ${cfg.VERSION}: the warning light for your stack
 
@@ -41,6 +42,13 @@ Usage:
   pharon guard on [--cooldown <days>] | off | status | check "<command>"
                                     Install guard for Claude Code: stops compromised npm/PyPI versions
                                     and asks about brand-new ones before the agent installs them
+  pharon decoys init --write-env <f> --env-names <KEY,TOKEN,URL> [--rotate-token] [--replace]
+                                    Decoys (used by /pharon:decoys): a project key that never leaves you,
+                                    and your app's settings, written to a git-ignored env file
+  pharon decoys add key --label <where> [--neighbor NAME]…   (the decoy value on stdin)
+  pharon decoys add path --label <where> --path </p> [--method GET] [--status 200] [--type <mime>]
+                                    (the response body on stdin) Seal and register one decoy
+  pharon decoys list [--json] | remove <id> | test [--wait <s>] | marker | names | vector
 
 Only an inventory (component names, versions, file paths) ever leaves this machine. Never code, never secret values.`;
 
@@ -67,6 +75,17 @@ const { positionals, values: opt } = parseArgs({
     comment: { type: "boolean" },
     "fail-on": { type: "string" },
     cooldown: { type: "string" },
+    "write-env": { type: "string" },
+    "env-names": { type: "string" },
+    "rotate-token": { type: "boolean" },
+    replace: { type: "boolean" },
+    label: { type: "string" },
+    neighbor: { type: "string", multiple: true },
+    method: { type: "string" },
+    path: { type: "string" },
+    status: { type: "string" },
+    type: { type: "string" },
+    wait: { type: "string" },
     help: { type: "boolean", short: "h" },
     version: { type: "boolean", short: "v" },
   },
@@ -858,7 +877,133 @@ async function notices() {
   console.log(list.length ? list.map((n) => `- ${n.text}`).join("\n") : "No notices for this repo.");
 }
 
-const COMMANDS = { login, link, sync, show, status, check, services, notices, gaps, track, manual, ci, redact: redactCmd, guard: guardCmd, queue: () => (positionals[1] === "flush" ? flushQueue() : fail("Usage: pharon queue flush")) };
+// ---- Decoys (spec §20): fake copies of the customer's own credentials, caught by their own app ----
+
+const decoyKeyPath = (projectId) => path.join(cfg.HOME, "decoys", `${String(projectId).replace(/[^\w.-]+/g, "_")}.json`);
+// The project key: PHARON_DECOY_KEY (copied from the secret store on another machine), else the one saved at init.
+const projectKey = (projectId) => process.env.PHARON_DECOY_KEY || cfg.readJson(decoyKeyPath(projectId))?.key || null;
+const readStdinText = async () => {
+  if (process.stdin.isTTY) return "";
+  let s = "";
+  for await (const chunk of process.stdin) s += chunk;
+  return s;
+};
+
+/** The env file's absolute path, once git is known to ignore it (the project key must never be committed). */
+function ignoredEnvFile(root, file) {
+  const abs = path.resolve(root, file);
+  if (git(path.dirname(abs), ["check-ignore", "-q", abs]) === null) fail(`${file} isn't ignored by git. Add it to .gitignore first: the project key must never be committed.`);
+  return abs;
+}
+
+/** Set `NAME=value` lines in that env file, replacing earlier values of the same names. */
+function writeEnvFile(abs, entries) {
+  const old = (() => {
+    try {
+      return readFileSync(abs, "utf8");
+    } catch {
+      return "";
+    }
+  })();
+  const names = new Set(entries.map(([k]) => k));
+  const kept = old.split("\n").filter((l) => !names.has(l.split("=")[0].trim()));
+  const text = [...kept.filter((l, i) => l || i < kept.length - 1), ...entries.map(([k, v]) => `${k}=${v}`)].join("\n") + "\n";
+  writeFileSync(abs, text.replace(/^\n+/, ""), { mode: 0o600 });
+  return abs;
+}
+
+async function decoys() {
+  const [, action, kind] = positionals;
+  if (action === "vector") return console.log(JSON.stringify(VECTOR, null, 2));
+  const ctx = context();
+  if (!ctx.link) fail("Link the repo first (/pharon:setup).");
+  const pid = ctx.link.project_id;
+  const needKey = () => projectKey(pid) || fail("No project key on this machine. Copy it from your secret store into PHARON_DECOY_KEY, or run `pharon decoys init`.");
+
+  if (action === "init") {
+    const names = (opt["env-names"] ?? "").split(",").map((n) => n.trim());
+    if (names.length !== 3 || !names.every((n) => /^[A-Z][A-Z0-9_]{1,60}$/.test(n))) fail("Usage: pharon decoys init --write-env <git-ignored file> --env-names KEY_NAME,TOKEN_NAME,URL_NAME (neutral names, no \"PHARON\")");
+    if (names.some((n) => n.includes("PHARON"))) fail("Pick neutral names: a leaked env file must not say Pharon.");
+    if (!opt["write-env"]) fail("Give --write-env: a git-ignored env file for local runs (copy its three values to your production secret store).");
+    const envPath = ignoredEnvFile(ctx.root, opt["write-env"]);
+    const key = projectKey(pid) || newProjectKey();
+    keyId(key); // throws on a malformed PHARON_DECOY_KEY
+    const res = await cfg.api("/v1/decoys/token", { method: "POST", body: { project_id: pid, key_id: keyId(key), rotate: !!opt["rotate-token"], replace: !!opt.replace } });
+    // The names too: `/pharon:decoys update` finds the decoy check in the code by them.
+    cfg.writeJson(decoyKeyPath(pid), { project_id: pid, key, names, env_file: path.relative(ctx.root, envPath), saved_at: new Date().toISOString() });
+    const base = res.list_url.replace(/\/list$/, "");
+    const entries = [[names[0], key], ...(res.token ? [[names[1], res.token]] : []), [names[2], base]];
+    const file = writeEnvFile(envPath, entries);
+    if (opt.json) return console.log(JSON.stringify({ env_file: file, names, token_written: !!res.token, contract: 1, test_marker: testMarker(key) }));
+    return say(
+      `Decoys are set up for "${ctx.link.name}". Wrote ${entries.map(([k]) => k).join(", ")} to ${file}.` +
+        (res.token ? "" : `\nThe app's existing ${names[1]} keeps working (add --rotate-token for a new one).`) +
+        `\nCopy the same values to your production secret store. Keep the project key there and on this machine only: Pharon never gets it.`,
+    );
+  }
+
+  if (action === "add") {
+    const label = (opt.label ?? "").trim();
+    if (!["key", "path"].includes(kind) || !label) fail("Usage: pharon decoys add key|path --label <where it's planted> … (see pharon --help)");
+    const neighbors = opt.neighbor ?? [];
+    const bad = neighbors.filter((n) => !/^[\w~./@-]{1,200}$/.test(n));
+    if (bad.length) fail(`Not a secret name: ${bad.join(", ")}`);
+    const key = needKey();
+    const id = newDecoyId();
+    const input = await readStdinText();
+    let payload, fp;
+    if (kind === "key") {
+      const value = input.replace(/\r?\n$/, "");
+      if (value.length < 8) fail("Pipe the decoy value on stdin (at least 8 characters).");
+      payload = { k: "key", h: matchHash(key, value) };
+    } else {
+      const p = opt.path ?? "";
+      if (!/^\/[^\s?#]{0,300}$/.test(p)) fail("--path must be a path like /api/internal/exports (no query string).");
+      const status = Number(opt.status ?? 200);
+      if (!Number.isInteger(status) || status < 100 || status > 599) fail("--status must be an HTTP status code.");
+      payload = { k: "path", m: (opt.method ?? "GET").toUpperCase(), p, s: status, t: opt.type ?? "text/plain; charset=utf-8", b: input };
+      fp = fingerprints(p, input);
+    }
+    const res = await cfg.api("/v1/decoys", { method: "POST", body: { project_id: pid, key_id: keyId(key), id, kind, label, neighbors, sealed: seal(key, id, payload), ...(fp && { fp }) } });
+    if (opt.json) return console.log(JSON.stringify(res));
+    return say(`Added ${kind} decoy ${id}, planted in "${label}". Your app picks it up within a few minutes.`);
+  }
+
+  if (action === "list") {
+    const r = await cfg.api(`/v1/decoys?project=${pid}`);
+    if (opt.json) return console.log(JSON.stringify(r, null, 2));
+    console.log(r.check.last_fetched_at ? `Your app last fetched its decoys at ${r.check.last_fetched_at} (contract v${r.check.contract ?? "?"}).` : "Your app hasn't fetched its decoys yet.");
+    for (const x of r.decoys)
+      console.log(`${x.id}  ${x.kind.padEnd(4)}  ${x.label}  ${x.hits ? `used ${x.hits}×, last ${x.last_hit_at}` : "never used"}${x.last_test_at ? `  (tested ${x.last_test_at})` : ""}`);
+    if (!r.decoys.length) console.log("No decoys yet.");
+    return;
+  }
+
+  if (action === "remove") {
+    if (!/^[0-9a-f]{16}$/.test(kind ?? "")) fail("Usage: pharon decoys remove <id>   (ids from `pharon decoys list`)");
+    await cfg.api(`/v1/decoys/${kind}?project=${pid}`, { method: "DELETE" });
+    return say(`Removed decoy ${kind}. Your app stops matching it at its next refresh.`);
+  }
+
+  if (action === "test") {
+    // Waits for a hit that carried this project's test marker as its User-Agent (sent by the skill's own test requests).
+    const since = Date.now() - 5 * 60e3;
+    const deadline = Date.now() + Math.min(Number(opt.wait ?? 60), 600) * 1000;
+    for (;;) {
+      const r = await cfg.api(`/v1/decoys?project=${pid}`);
+      const hit = r.decoys.filter((x) => x.last_test_at && Date.parse(x.last_test_at) >= since);
+      if (hit.length) return say(`Test hits received: ${hit.map((x) => `"${x.label}" at ${x.last_test_at}`).join(", ")}. The decoy check works end to end.`);
+      if (Date.now() > deadline) fail("No test hit in the last 5 minutes. Check the app has its three settings, can reach the decoys URL, and that the request used the test marker as User-Agent (pharon decoys marker).");
+      await new Promise((res) => setTimeout(res, 3000));
+    }
+  }
+
+  if (action === "marker") return console.log(testMarker(needKey()));
+  if (action === "names") return console.log(JSON.stringify(cfg.readJson(decoyKeyPath(pid))?.names ?? null));
+  fail("Usage: pharon decoys init|add|list|remove|test|marker|names|vector");
+}
+
+const COMMANDS = { decoys, login, link, sync, show, status, check, services, notices, gaps, track, manual, ci, redact: redactCmd, guard: guardCmd, queue: () => (positionals[1] === "flush" ? flushQueue() : fail("Usage: pharon queue flush")) };
 
 export async function main() {
   const cmd = positionals[0];
