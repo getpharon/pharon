@@ -93,6 +93,16 @@ test("pharon decoys: init, add, list, test, remove against a fake API", async ()
     assert.deepEqual(open(key, sent.id, sent.sealed), { k: "path", m: "GET", p: "/internal/ledger-export.env", s: 200, t: "text/plain; charset=utf-8", b: body });
     assert.deepEqual(sent.fp, fingerprints("/internal/ledger-export.env", body));
 
+    writeFileSync(path.join(tmp, "then.json"), '{"status":"queued","next":"/internal/exports?page={{next}}"}');
+    r = await run(["decoys", "add", "path", "--label", "bait", "--path", "/internal/exports", "--status", "400", "--type", "application/json", "--ask", "X-Client-Purpose", "--then-status", "202", "--then-body-file", path.join(tmp, "then.json"), "--delay", "3000"], '{"error":"missing x-client-purpose"}');
+    assert.equal(r.code, 0, r.err);
+    sent = seen.at(-1).json;
+    assert.deepEqual(open(key, sent.id, sent.sealed), { k: "path", m: "GET", p: "/internal/exports", s: 400, t: "application/json", b: '{"error":"missing x-client-purpose"}', a: ["x-client-purpose"], r2: { s: 202, t: "application/json", b: '{"status":"queued","next":"/internal/exports?page={{next}}"}' }, w: 3000 });
+    r = await run(["decoys", "add", "path", "--label", "x", "--path", "/y", "--then-status", "200"], "z");
+    assert.match(r.err, /give --ask too/);
+    r = await run(["decoys", "add", "path", "--label", "x", "--path", "/y", "--delay", "99999"], "z");
+    assert.match(r.err, /0 to 10000/);
+
     r = await run(["decoys", "add", "path", "--label", "too close", "--path", "/.env"], "x");
     assert.equal(r.code, 1);
     assert.match(r.err, /Too close to a decoy in another project/);

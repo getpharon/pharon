@@ -48,6 +48,9 @@ Usage:
   pharon decoys add key --label <where> [--neighbor NAME]…   (the decoy value on stdin)
   pharon decoys add path --label <where> --path </p> [--method GET] [--status 200] [--type <mime>]
                                     (the response body on stdin) Seal and register one decoy
+  pharon decoys add path … [--ask <header>]… [--then-status <code>] [--then-type <mime>] [--then-body-file <f>] [--delay <ms>]
+                                    Bait (contract v2): the response asks for headers; once they're sent the
+                                    decoy replies with the --then-* response; --delay slows every reply (tarpit)
   pharon decoys list [--json] | remove <id> | test [--wait <s>] | marker | names | vector
 
 Only an inventory (component names, versions, file paths) ever leaves this machine. Never code, never secret values.`;
@@ -86,6 +89,11 @@ const { positionals, values: opt } = parseArgs({
     status: { type: "string" },
     type: { type: "string" },
     wait: { type: "string" },
+    ask: { type: "string", multiple: true },
+    "then-status": { type: "string" },
+    "then-type": { type: "string" },
+    "then-body-file": { type: "string" },
+    delay: { type: "string" },
     help: { type: "boolean", short: "h" },
     version: { type: "boolean", short: "v" },
   },
@@ -962,7 +970,21 @@ async function decoys() {
       const status = Number(opt.status ?? 200);
       if (!Number.isInteger(status) || status < 100 || status > 599) fail("--status must be an HTTP status code.");
       payload = { k: "path", m: (opt.method ?? "GET").toUpperCase(), p, s: status, t: opt.type ?? "text/plain; charset=utf-8", b: input };
-      fp = fingerprints(p, input);
+      // Contract v2: headers the response asks the caller for (captured on every hit), the reply once they're all
+      // there, and a delay (the tarpit). Older decoy checks serve the first response and ignore the rest.
+      const ask = (opt.ask ?? []).map((h) => h.toLowerCase());
+      if (ask.length > 5 || !ask.every((h) => /^[a-z0-9-]{1,40}$/.test(h))) fail("--ask takes up to 5 header names, like x-client-purpose.");
+      if (ask.length) payload.a = ask;
+      if (opt["then-body-file"] || opt["then-status"]) {
+        if (!ask.length) fail("--then-* is the reply once the --ask headers are sent: give --ask too.");
+        const s2 = Number(opt["then-status"] ?? 200);
+        if (!Number.isInteger(s2) || s2 < 100 || s2 > 599) fail("--then-status must be an HTTP status code.");
+        payload.r2 = { s: s2, t: opt["then-type"] ?? payload.t, b: opt["then-body-file"] ? readFileSync(path.resolve(opt["then-body-file"]), "utf8") : "" };
+      }
+      const delay = Number(opt.delay ?? 0);
+      if (!Number.isInteger(delay) || delay < 0 || delay > 10000) fail("--delay is in milliseconds, 0 to 10000.");
+      if (delay) payload.w = delay;
+      fp = fingerprints(p, [input, payload.r2?.b ?? ""].join("\n"));
     }
     const res = await cfg.api("/v1/decoys", { method: "POST", body: { project_id: pid, key_id: keyId(key), id, kind, label, neighbors, sealed: seal(key, id, payload), ...(fp && { fp }) } });
     if (opt.json) return console.log(JSON.stringify(res));
