@@ -22,3 +22,5 @@ jobs:
         run: ruby -ryaml -e 'YAML.load_file("action.yml")'
       - run: npm test
         working-directory: pharon-plugin
+      - name: The Codex plugin (openai/pharon) is built from this pharon-plugin
+        run: bash openai/build.sh && git diff --exit-code -- openai/pharon && test -z "$(git status --porcelain -- openai/pharon)"

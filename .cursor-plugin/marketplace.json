@@ -1,0 +1,12 @@
+{
+  "name": "pharon",
+  "owner": { "name": "Pharon" },
+  "metadata": { "description": "Pharon: the warning light for your stack." },
+  "plugins": [
+    {
+      "name": "pharon",
+      "source": "openai/pharon",
+      "description": "The warning light for your stack. Your code never leaves your machine."
+    }
+  ]
+}

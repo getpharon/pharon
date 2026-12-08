@@ -2,7 +2,7 @@
 
 **The warning light for your stack.** [Pharon](https://getpharon.com) keeps an inventory of every package, container image, GitHub Action, runtime and cloud service you run, and alerts you within minutes when a compromised release, an exploited vulnerability, a vendor breach or an end-of-life deadline reaches it. Scans run on your machine; your code never leaves it.
 
-This repository holds the parts that run on your side: the Claude Code plugin, the zero-dependency `pharon` CLI it uses, and the GitHub Action. You need a Pharon account ([sign up](https://getpharon.com/signup)), [Claude Code](https://code.claude.com) and Node.js 18 or later.
+This repository holds the parts that run on your side: the Claude Code plugin, its build for Codex and Grok Build, the zero-dependency `pharon` CLI they use, and the GitHub Action. You need a Pharon account ([sign up](https://getpharon.com/signup)), [Claude Code](https://code.claude.com), [Codex](https://developers.openai.com/codex) or [Grok Build](https://cursor.com) (formerly Cursor), and Node.js 18 or later.
 
 ## Install the Claude Code plugin
 
@@ -44,6 +44,23 @@ The checks go to the public npm or PyPI registry and OSV.dev. Nothing about the 
 `/pharon:decoys` plants fake copies of your app's own credentials and paths where attackers and rogue agents look: CI secrets, a developer's `.env`, the team wiki. Claude writes a small check into your app (you approve every edit, and it comes with tests), makes decoys from your project's own routes so no two projects share a pattern, and shows where to plant each one. When a decoy is used, your app reports it and your team is alerted right away, with what the source did and which secrets to rotate.
 
 Each decoy is sealed with a project key that stays in your secret store and on your machine (`pharon decoys init` writes it only to a git-ignored env file). Pharon stores sealed entries and keyed hashes, never a decoy, and can't forge one. The crypto is in [`lib/decoys.mjs`](pharon-plugin/lib/decoys.mjs); `pharon decoys vector` prints the fixed values any implementation must reproduce.
+
+## Install in Codex or Grok Build
+
+In Codex:
+
+```
+codex plugin marketplace add getpharon/pharon
+codex plugin add pharon@pharon
+```
+
+In Grok Build (formerly Cursor), type this in a new Agent chat (it won't appear in autocomplete):
+
+```
+/add-plugin pharon@https://github.com/getpharon/pharon
+```
+
+Then start a new session in a repository and ask the agent to "set up Pharon for this repo". Codex and Grok Build get the same skills (setup, status, show, check-incident, decoys) without the Claude Code hooks, so the inventory doesn't refresh on its own: run setup again after the stack changes, or add the [GitHub Action](#github-action) to keep it current from CI. This build lives in `openai/pharon`, generated from `pharon-plugin` by `openai/build.sh`.
 
 ## GitHub Action
 
